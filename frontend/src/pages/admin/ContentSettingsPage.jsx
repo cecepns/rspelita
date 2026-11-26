@@ -80,7 +80,7 @@ function ContentSettingsPage() {
     event.preventDefault()
     setSaving(true)
     try {
-      const promises = [
+      await Promise.all([
         apiClient.put('/content/home', {
           hero: { title: home.title, subtitle: home.subtitle },
         }),
@@ -95,7 +95,7 @@ function ContentSettingsPage() {
           motto_body: about.motto_body,
         }),
         apiClient.put('/contact', contact),
-      ]
+      ])
 
       if (homeImages.bannerFile || homeImages.featureFile) {
         const formData = new FormData()
@@ -105,14 +105,15 @@ function ContentSettingsPage() {
         if (homeImages.featureFile) {
           formData.append('feature', homeImages.featureFile)
         }
-        promises.push(
-          apiClient.put('/content/home/images', formData, {
-            headers: { 'Content-Type': 'multipart/form-data' },
-          }),
-        )
+        await apiClient.put('/content/home/images', formData, {
+          headers: { 'Content-Type': 'multipart/form-data' },
+        })
+        setHomeImages((prev) => ({
+          ...prev,
+          bannerFile: null,
+          featureFile: null,
+        }))
       }
-
-      await Promise.all(promises)
     } catch (error) {
       console.error('Failed to save content settings', error)
     } finally {

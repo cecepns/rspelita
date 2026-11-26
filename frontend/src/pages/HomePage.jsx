@@ -103,14 +103,14 @@ function HomePage() {
             data-aos="fade-left"
             data-aos-delay="100"
           >
-            <div className="relative h-full w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-lg ring-1 ring-emerald-50">
+            <div className="relative min-h-[280px] w-full max-w-md overflow-hidden rounded-3xl bg-white shadow-lg ring-1 ring-emerald-50">
               {/* Placeholder background ketika belum ada gambar atau masih loading */}
               <div className="absolute inset-0 bg-gradient-to-br from-pelitaGreen/90 via-emerald-500 to-pelitaRed/80 opacity-90" />
               {heroBannerImage && !loading && (
                 <img
                   src={heroBannerImage}
                   alt="RS Pelita"
-                  className="relative h-full w-full object-cover"
+                  className="relative block h-full min-h-[280px] w-full object-cover"
                   onError={(e) => {
                     e.currentTarget.style.display = 'none'
                   }}

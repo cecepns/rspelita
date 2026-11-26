@@ -8,6 +8,7 @@ const jwt = require('jsonwebtoken')
 require('dotenv').config()
 
 const app = express()
+app.set('trust proxy', 1)
 const PORT = process.env.PORT || 4000
 const UPLOAD_DIR = path.join(__dirname, 'uploads-rs-pelita')
 const PUBLIC_BASE_PATH = (process.env.PUBLIC_BASE_PATH || '/rspelita').replace(
@@ -72,7 +73,8 @@ function getPublicBaseUrl(req) {
 
 function buildUploadUrl(req, filename) {
   if (!filename) return null
-  return `${getPublicBaseUrl(req)}/uploads-rs-pelita/${filename}`
+  if (/^https?:\/\//i.test(filename)) return filename
+  return `${getPublicBaseUrl(req)}/uploads-rs-pelita/${encodeURIComponent(filename)}`
 }
 
 const storage = multer.diskStorage({
@@ -117,18 +119,27 @@ app.post('/api/auth/login', async (req, res) => {
   return res.status(401).json({ message: 'Email atau password salah' })
 })
 
+function parseExtraJson(raw) {
+  if (!raw) return {}
+  if (typeof raw === 'object' && !Buffer.isBuffer(raw)) {
+    return Array.isArray(raw) ? {} : raw
+  }
+  try {
+    const str = Buffer.isBuffer(raw) ? raw.toString('utf8') : String(raw)
+    const parsed = JSON.parse(str)
+    return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {}
+  } catch {
+    return {}
+  }
+}
+
 async function getContentBlock(slug) {
   const [rows] = await pool.query('SELECT * FROM content_blocks WHERE slug = ? LIMIT 1', [slug])
   if (rows.length === 0) {
     return null
   }
   const row = rows[0]
-  let extra = {}
-  try {
-    extra = row.extra_json ? JSON.parse(row.extra_json) : {}
-  } catch {
-    extra = {}
-  }
+  const extra = parseExtraJson(row.extra_json)
   return {
     slug: row.slug,
     title: row.title,
@@ -137,9 +148,13 @@ async function getContentBlock(slug) {
   }
 }
 
-async function upsertContentBlock(slug, { title = null, body = null, ...extra }) {
+async function upsertContentBlock(
+  slug,
+  { title = null, body = null, ...extra },
+  executor = pool,
+) {
   const extraJson = JSON.stringify(extra)
-  await pool.query(
+  await executor.query(
     `
       INSERT INTO content_blocks (slug, title, body, extra_json)
       VALUES (?, ?, ?, ?)
@@ -150,6 +165,44 @@ async function upsertContentBlock(slug, { title = null, body = null, ...extra })
     `,
     [slug, title, body, extraJson],
   )
+}
+
+async function updateHomeContentBlock(updater) {
+  const conn = await pool.getConnection()
+  try {
+    await conn.beginTransaction()
+    const [rows] = await conn.query(
+      'SELECT title, body, extra_json FROM content_blocks WHERE slug = ? LIMIT 1 FOR UPDATE',
+      ['home'],
+    )
+    const existing = rows[0] || null
+    const currentTitle = existing ? existing.title : null
+    const currentBody = existing ? existing.body : null
+    const currentExtra = existing ? parseExtraJson(existing.extra_json) : {}
+
+    const next = await updater({
+      title: currentTitle,
+      body: currentBody,
+      extra: currentExtra,
+    })
+
+    await upsertContentBlock(
+      'home',
+      {
+        title: next.title ?? null,
+        body: next.body ?? null,
+        ...next.extra,
+      },
+      conn,
+    )
+    await conn.commit()
+    return next
+  } catch (error) {
+    await conn.rollback()
+    throw error
+  } finally {
+    conn.release()
+  }
 }
 
 app.get('/api/content/home', async (req, res) => {
@@ -179,12 +232,15 @@ app.get('/api/content/home', async (req, res) => {
 app.put('/api/content/home', authenticate, async (req, res) => {
   try {
     const payload = req.body || {}
-    await upsertContentBlock('home', {
+    await updateHomeContentBlock(({ extra }) => ({
       title: payload.hero?.title || null,
       body: payload.hero?.subtitle || null,
-      hero: payload.hero || null,
-      stats: payload.stats || null,
-    })
+      extra: {
+        ...extra,
+        hero: payload.hero || null,
+        stats: payload.stats !== undefined ? payload.stats : extra.stats ?? null,
+      },
+    }))
     res.json({ success: true })
   } catch (error) {
     console.error(error)
@@ -210,39 +266,26 @@ app.put(
         return res.status(400).json({ message: 'Tidak ada file gambar yang dikirim.' })
       }
 
-      const [rows] = await pool.query(
-        'SELECT title, body, extra_json FROM content_blocks WHERE slug = ? LIMIT 1',
-        ['home'],
-      )
+      let oldBannerFilename = null
+      let oldFeatureFilename = null
 
-      let title = null
-      let body = null
-      let extra = {}
+      await updateHomeContentBlock(({ title, body, extra }) => {
+        oldBannerFilename = extra.hero_banner_image || null
+        oldFeatureFilename = extra.hero_feature_image || null
 
-      if (rows.length > 0) {
-        title = rows[0].title
-        body = rows[0].body
-        try {
-          extra = rows[0].extra_json ? JSON.parse(rows[0].extra_json) : {}
-        } catch {
-          extra = {}
+        const nextExtra = { ...extra }
+        if (bannerFile) {
+          nextExtra.hero_banner_image = bannerFile.filename
         }
-      }
+        if (featureFile) {
+          nextExtra.hero_feature_image = featureFile.filename
+        }
 
-      const oldBannerFilename = extra.hero_banner_image || null
-      const oldFeatureFilename = extra.hero_feature_image || null
-
-      if (bannerFile) {
-        extra.hero_banner_image = bannerFile.filename
-      }
-      if (featureFile) {
-        extra.hero_feature_image = featureFile.filename
-      }
-
-      await upsertContentBlock('home', {
-        title: title || null,
-        body: body || null,
-        ...extra,
+        return {
+          title,
+          body,
+          extra: nextExtra,
+        }
       })
 
       const deleteIfExists = (filename) => {
